@@ -34,7 +34,7 @@ module axi_m_write #(
 	output	[1:0]				M_AWBURST,
 	output						M_AWLOCK,
 	output	[3:0]				M_AWCACHE,
-	output	[2:0]				M_AWQOS,
+	output	[3:0]				M_AWQOS,
 	output	[USER_WIDTH-1:0]	M_AWUSER,
 	output	[2:0]				M_AWPROT,
 	output						M_AWVALID,

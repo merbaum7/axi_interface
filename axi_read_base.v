@@ -286,7 +286,7 @@ module axi_m_read #(
 				if (M_ARESETN == 0 ) begin
 					r_rready <= 1'b0;
 				end else if (M_RVALID) begin
-					if (r_rready && M_RLAST) begin
+					if (rnext && M_RLAST) begin
 						r_rready <= 1'b0;
 					end else begin
 						r_rready <= !i_fifo_full;
