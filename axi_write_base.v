@@ -301,7 +301,7 @@ module axi_m_write #(
 				end
 			end
 
-			assign	w_wvalid	=	(r_burst_busy && M_WREADY) ? !i_fifo_empty : 1'b0;
+			assign	w_wvalid	=	r_burst_busy && !i_fifo_empty;
 			assign	M_WLAST		=	0;
 			// always @(posedge M_ACLK) begin 
 			// 	if ( M_ARESETN == 0 ) begin

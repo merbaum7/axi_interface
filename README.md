@@ -57,3 +57,7 @@ Change Lisence.
 
 2026/9/05  
 Added small data read/write function.  
+
+
+2026/12/22  
+Fixed read/write ready/valid sequence.  
