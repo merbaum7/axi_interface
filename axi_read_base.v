@@ -82,7 +82,7 @@ module axi_m_read #(
 
 	reg 	[ADDR_WIDTH-1 : 0] 	r_araddr;
 
-	wire						rnext = M_RVALID && r_rready;
+	wire						rnext = M_RVALID && M_RREADY;
 	assign						o_rem_read_size = r_rem_size;
 
 	wire 	[31:0]				w_rem_beats = (r_rem_size == 0) ? 32'd0 : (r_rem_size + DATA_BYTES - 1) / DATA_BYTES;
@@ -101,7 +101,7 @@ module axi_m_read #(
 	//Read address request valid Response
 	assign M_ARVALID		=	r_arvalid;
 	//Read and Read Response
-	assign M_RREADY			=	r_rready;
+	assign M_RREADY			=	r_rready && !i_fifo_full;
 
 	// Unused
 	assign M_ARUSER		= 'b0;
