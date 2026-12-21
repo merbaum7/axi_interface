@@ -101,14 +101,20 @@ module axi_m_write #(
 	wire						wnext = M_WREADY && w_wvalid;
 	assign						o_rem_write_size = r_rem_size;
 
-	wire 	[31:0]				w_rem_beats = (r_rem_size == 0) ? 32'd0 : (r_rem_size + DATA_BYTES - 1) / DATA_BYTES;
+	localparam integer	BURST_BEATS = (MAX_BURST_LEN == 0) ? 1 : MAX_BURST_LEN;
+	localparam integer	FIXED_BEATS = (BURST_BEATS > 16) ? 16 : BURST_BEATS;
+
+	wire [31:0] w_page_bytes  = 32'd4096 - {20'b0, r_awaddr[11:0]};
+	wire [31:0] w_max_bytes   = i_fixed_burst ? FIXED_BEATS*DATA_BYTES : BURST_BEATS*DATA_BYTES;
+	wire [31:0] w_limit_bytes = (!i_fixed_burst && w_page_bytes < w_max_bytes) ? w_page_bytes : w_max_bytes;
+	wire [31:0] w_burst_bytes = (r_rem_size < w_limit_bytes) ? r_rem_size : w_limit_bytes;
+	wire [31:0] w_bytes_m1    = (w_burst_bytes == 0) ? 32'd0 : (w_burst_bytes - 1'b1);
 
 	//Write Address (AW)
 	assign M_AWID			=	'b0;
 	assign M_AWADDR			=	r_awaddr;
 	//Burst length
-	assign M_AWLEN			=	(r_rem_size > MAX_BURST_LEN*DATA_BYTES) ? MAX_BURST_LEN-1 : 
-								(w_rem_beats == 0) ? 8'd0 : w_rem_beats - 1;
+	assign M_AWLEN			=	w_bytes_m1[$clog2(DATA_BYTES)+:8];
 	//Size should be C_M_AXI_DATA_WIDTH, in 2^n bytes, otherwise narrow bursts are used
 	assign M_AWSIZE			=	clogb2(DATA_BYTES-1);
 	//INCR burst type 00:Fixed, 01:Increment
@@ -146,7 +152,7 @@ module axi_m_write #(
 					if (i_wstart) begin
 						r_total_size	<=	i_write_size;
 						r_rem_size		<=	i_write_size;
-						r_wstate		<=	INIT_WRITE;
+						r_wstate		<=	(i_write_size == 0) ? WRITE_END : INIT_WRITE;
 						r_burst_addr	<=	1'b0;
 					end else begin
 						r_wstate	<=	IDLE;
@@ -156,14 +162,17 @@ module axi_m_write #(
 					r_wstate	<=	WRITE_DATA;
 				end
 				WRITE_DATA: begin
+					if (r_awvalid && M_AWREADY) begin
+						r_burst_addr	<=	1'b0;
+					end
+
 					if (r_writes_done) begin
-						r_wstate	<=	WRITE_DATA_END;
+						if (!r_awvalid || M_AWREADY) begin
+							r_wstate	<=	WRITE_DATA_END;
+						end
 					end else begin
-						r_wstate	<=	WRITE_DATA;
 						if (~r_awvalid && ~r_burst_addr && ~r_burst_busy) begin
 							r_burst_addr	<=	1'b1;
-						end else if (r_awvalid && M_AWREADY) begin
-							r_burst_addr	<=	1'b0;
 						end
 					end
 				end
@@ -178,12 +187,12 @@ module axi_m_write #(
 						end
 					end else begin
 						if (M_BVALID && r_bready) begin
-							if (r_rem_size <= MAX_BURST_LEN*(DATA_WIDTH/8)) begin	
+							if (r_rem_size <= w_burst_bytes) begin	
 								r_wstate	<=	WRITE_END;
 								r_rem_size	<=	0;
 							end else begin
 								r_wstate	<=	INIT_WRITE;
-								r_rem_size	<=	r_rem_size - MAX_BURST_LEN*(DATA_WIDTH/8);
+								r_rem_size	<=	r_rem_size - w_burst_bytes;
 							end
 						end
 					end 
@@ -222,7 +231,7 @@ module axi_m_write #(
 			always @(posedge M_ACLK) begin 
 				if ( M_ARESETN == 0 ) begin
 					r_awvalid <= 1'b0;
-				end else if ( ~r_awvalid && r_burst_addr && ~w_wvalid ) begin
+				end else if ( ~r_awvalid && r_burst_addr ) begin
 					r_awvalid <= 1'b1;
 				end else if ( M_AWREADY && r_awvalid ) begin
 					r_awvalid <= 1'b0;
@@ -256,13 +265,13 @@ module axi_m_write #(
 				if ( M_ARESETN == 0 ) begin
 					r_awaddr	<=	32'b0;
 				end else if (r_wstate == IDLE) begin
-					if (i_wstart)
+					if (i_wstart) begin
 						r_awaddr	<=	i_start_address;
-				end else if (M_AWREADY && r_awvalid) begin
-					if (M_AWBURST == 2'b00)
-						r_awaddr	<=	r_awaddr;
-					else if (M_AWBURST == 2'b01)
-						r_awaddr	<=	r_awaddr + MAX_BURST_LEN*(DATA_WIDTH/8);
+					end
+				end else if (r_wstate == WRITE_DATA_END && M_BVALID && r_bready) begin
+					if (!i_fixed_burst) begin
+						r_awaddr	<=	r_awaddr + w_burst_bytes;
+					end
 				end else begin
 					r_awaddr <= r_awaddr;
 				end
@@ -274,7 +283,7 @@ module axi_m_write #(
 	generate//: Write_burst_size_calc
 		if (MAX_BURST_LEN != 0) begin
 			always @(posedge M_ACLK) begin
-				if ( M_ARESETN == 1'b0 || r_wstate == WRITE_END) begin
+				if ( M_ARESETN == 1'b0 || r_wstate == INIT_WRITE) begin
 					r_burst_count	<=	0;
 				end else begin
 					if (wnext) begin
@@ -303,22 +312,12 @@ module axi_m_write #(
 
 			assign	w_wvalid	=	r_burst_busy && !i_fifo_empty;
 			assign	M_WLAST		=	0;
-			// always @(posedge M_ACLK) begin 
-			// 	if ( M_ARESETN == 0 ) begin
-			// 		r_wvalid <= 1'b0;
-			// 	end else if ( ~r_wvalid && r_burst_addr ) begin
-			// 		r_wvalid <= !i_fifo_empty;
-			// 	end else if ( M_WREADY && r_wvalid ) begin
-			// 		r_wvalid <= 1'b0;
-			// 	end else begin
-			// 		r_wvalid <= r_wvalid;
-			// 	end
-			// end
+			
 		end else begin
 			always @(posedge M_ACLK) begin	// burst busy flag
 				if (M_ARESETN == 0) begin
 					r_burst_busy <= 1'b0;                                                                            
-				end else if (r_burst_addr) begin
+				end else if (r_burst_addr && !r_awvalid) begin
 					r_burst_busy <= 1'b1;
 				end else if (wnext && M_WLAST) begin
 					r_burst_busy <= 0;
@@ -327,17 +326,6 @@ module axi_m_write #(
 
 			assign	w_wvalid	=	r_burst_busy && !i_fifo_empty;
 			assign	M_WLAST		=	(r_burst_count == M_AWLEN) && r_burst_busy;
-			// always @(posedge M_ACLK) begin		// write ready signal
-			// 	if (M_ARESETN == 0 ) begin
-			// 		r_wvalid <= 1'b0;
-			// 	end else if (r_burst_busy && M_WREADY) begin
-			// 		if (r_wvalid && M_WLAST) begin
-			// 			r_wvalid <= 1'b0;
-			// 		end else begin
-			// 			r_wvalid <= !i_fifo_empty;
-			// 		end
-			// 	end
-			// end
 		end
 	endgenerate
 
@@ -347,8 +335,7 @@ module axi_m_write #(
 			always @(posedge M_ACLK) begin	// burst read done flag
 				if (M_ARESETN == 0) begin
 					r_writes_done	<=	1'b0;
-				end else if (r_wstate == WRITE_DATA_END ||
-								r_wstate == WRITE_END) begin
+				end else if (r_wstate == WRITE_DATA_END || r_wstate == WRITE_END) begin
 					r_writes_done	<=	1'b0;
 				end else if (wnext) begin
 					r_writes_done	<=	1'b1;
@@ -360,8 +347,7 @@ module axi_m_write #(
 			always @(posedge M_ACLK) begin	// burst write done flag
 				if (M_ARESETN == 0) begin
 					r_writes_done	<=	1'b0;
-				end else if (r_wstate == WRITE_DATA_END ||
-								r_wstate == WRITE_END) begin
+				end else if (r_wstate == WRITE_DATA_END || r_wstate == WRITE_END) begin
 					r_writes_done	<=	1'b0;
 				end else if (wnext && M_WLAST) begin
 					r_writes_done	<=	1'b1;
@@ -376,7 +362,7 @@ module axi_m_write #(
 	always @(posedge M_ACLK) begin
 		if ( M_ARESETN == 0 ) begin
 			r_bready <= 1'b0;
-		end else if ( M_BVALID && r_wstate == WRITE_DATA_END ) begin
+		end else if ( !r_bready && M_BVALID && r_wstate == WRITE_DATA_END ) begin
 			r_bready <= 1'b1;
 		end else if ( r_bready ) begin
 			r_bready <= 1'b0;

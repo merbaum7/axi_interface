@@ -87,12 +87,20 @@ module axi_m_read #(
 
 	wire 	[31:0]				w_rem_beats = (r_rem_size == 0) ? 32'd0 : (r_rem_size + DATA_BYTES - 1) / DATA_BYTES;
 
+	localparam integer	BURST_BEATS = (MAX_BURST_LEN == 0) ? 1 : MAX_BURST_LEN;
+	localparam integer	FIXED_BEATS = (BURST_BEATS > 16) ? 16 : BURST_BEATS;
+
+	wire [31:0] w_page_bytes  = 32'd4096 - {20'b0, r_araddr[11:0]};
+	wire [31:0] w_max_bytes   = i_fixed_burst ? FIXED_BEATS*DATA_BYTES : BURST_BEATS*DATA_BYTES;
+	wire [31:0] w_limit_bytes = (!i_fixed_burst && w_page_bytes < w_max_bytes) ? w_page_bytes : w_max_bytes;
+	wire [31:0] w_burst_bytes = (r_rem_size < w_limit_bytes) ? r_rem_size : w_limit_bytes;
+	wire [31:0] w_bytes_m1    = (w_burst_bytes == 0) ? 32'd0 : (w_burst_bytes - 1'b1);
+
 	//Read Address (AR)
 	assign M_ARID			=	'b0;
 	assign M_ARADDR			=	r_araddr;
 	//Burst length
-	assign M_ARLEN			=	(r_rem_size > MAX_BURST_LEN*DATA_BYTES) ? MAX_BURST_LEN-1 
-							:	(w_rem_beats == 0) ? 8'd0 : w_rem_beats - 1;
+	assign M_ARLEN			=	w_bytes_m1[$clog2(DATA_BYTES)+:8];
 	//Size should be C_M_AXI_DATA_WIDTH, in 2^n bytes, otherwise narrow bursts are used
 	assign M_ARSIZE			=	clogb2(DATA_BYTES-1);
 	//INCR burst type 00:Fixed, 01:Increment
@@ -123,7 +131,7 @@ module axi_m_read #(
 					if (i_rstart) begin
 						r_total_size	<=	i_read_size;
 						r_rem_size		<=	i_read_size;
-						r_rstate		<=	INIT_READ;
+						r_rstate		<=	(i_read_size == 0) ? READ_END : INIT_READ;
 						r_burst_addr	<=	1'b0;
 					end else begin
 						r_rstate	<=	IDLE;
@@ -154,12 +162,12 @@ module axi_m_read #(
 							r_rem_size	<=	r_rem_size - DATA_WIDTH/8;
 						end
 					end else begin
-						if (r_rem_size <= MAX_BURST_LEN*(DATA_WIDTH/8)) begin	
+						if (r_rem_size <= w_burst_bytes) begin	
 							r_rstate	<=	READ_END;
 							r_rem_size	<=	0;
 						end else begin
 							r_rstate	<=	INIT_READ;
-							r_rem_size	<=	r_rem_size - MAX_BURST_LEN*(DATA_WIDTH/8);
+							r_rem_size	<=	r_rem_size - w_burst_bytes;
 						end
 					end 
 				end
@@ -216,13 +224,13 @@ module axi_m_read #(
 				if ( M_ARESETN == 0 ) begin
 					r_araddr	<=	32'b0;
 				end else if (r_rstate == IDLE) begin
-					if (i_rstart)
+					if (i_rstart) begin
 						r_araddr	<=	i_start_address;
-				end else if (M_ARREADY && r_arvalid) begin
-					if (M_ARBURST == 2'b00)
-						r_araddr	<=	r_araddr;
-					else if (M_ARBURST == 2'b01)
-						r_araddr	<=	r_araddr + MAX_BURST_LEN*(DATA_WIDTH/8);
+					end
+				end else if (r_rstate == READ_DATA_END) begin
+					if (!i_fixed_burst) begin
+						r_araddr	<=	r_araddr + w_burst_bytes;
+					end
 				end else begin
 					r_araddr <= r_araddr;
 				end
@@ -302,8 +310,7 @@ module axi_m_read #(
 			always @(posedge M_ACLK) begin	// burst read done flag
 				if (M_ARESETN == 0) begin
 					r_reads_done	<=	1'b0;
-				end else if (r_rstate == READ_DATA_END ||
-								r_rstate == READ_END) begin
+				end else if (r_rstate == READ_DATA_END || r_rstate == READ_END) begin
 					r_reads_done	<=	1'b0;
 				end else if (rnext) begin
 					r_reads_done	<=	1'b1;
@@ -315,8 +322,7 @@ module axi_m_read #(
 			always @(posedge M_ACLK) begin	// burst read done flag
 				if (M_ARESETN == 0) begin
 					r_reads_done	<=	1'b0;
-				end else if (r_rstate == READ_DATA_END ||
-								r_rstate == READ_END) begin
+				end else if (r_rstate == READ_DATA_END || r_rstate == READ_END) begin
 					r_reads_done	<=	1'b0;
 				end else if (rnext && M_RLAST) begin
 					r_reads_done	<=	1'b1;
